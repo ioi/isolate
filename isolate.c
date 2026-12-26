@@ -136,7 +136,8 @@ struct lock_record {
   uint32_t owner_uid;
   unsigned char cg_enabled;
   unsigned char is_initialized;
-  unsigned char rfu[2];
+  unsigned char quotas_enabled;
+  unsigned char rfu;
 };
 
 static int lock_fd = -1;
@@ -195,6 +196,7 @@ lock_box(bool is_init, bool is_cleanup)
       lock.owner_uid = orig_uid;
       lock.cg_enabled = cg_enable;
       lock.is_initialized = 0;
+      // lock.quotas_enabled can survive from previous run
       lock_write();
       return true;
     }
@@ -1048,6 +1050,12 @@ do_cleanup(void)
       msg("Removing box directory\n");
       rmtree(box_dir);
     }
+  if (lock.quotas_enabled)
+    {
+      // The quota might have survived from a previous incarnation of the sandbox
+      reset_quota();
+      lock.quotas_enabled = false;
+    }
   cg_remove();
 }
 
@@ -1071,7 +1079,7 @@ init(void)
     die("Cannot chown box: %m");
 
   cg_create();
-  set_quota();
+  lock.quotas_enabled = set_quota();	// Nothing between this point and lock_write() should fail
 
   lock.is_initialized = 1;
   lock_write();

@@ -63,7 +63,8 @@ void init_dir_rules(void);
 const char *set_dir_action(const char *arg);
 void apply_dir_rules(int with_defaults);
 
-void set_quota(void);
+bool set_quota(void);
+void reset_quota(void);
 
 /* cg.c (without cg_enable, these functions do nothing) */
 

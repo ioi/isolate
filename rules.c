@@ -504,12 +504,9 @@ quotactl_error(void)
   die("Cannot set disk quota: %m");
 }
 
-void
-set_quota(void)
+static void
+_raw_set_quota(int block_quota, int inode_quota)
 {
-  if (!block_quota)
-    return;
-
   struct dqblk dq = {
     .dqb_bhardlimit = block_quota,
     .dqb_bsoftlimit = block_quota,
@@ -520,14 +517,30 @@ set_quota(void)
   void *dq_ptr = (void*)&dq;
   int quota_op = QCMD(Q_SETQUOTA, USRQUOTA);
 
-  int cwd_fd = open(".", O_DIRECTORY | O_PATH);
-  if (cwd_fd < 0)
+  int dir_fd = open(cf_box_root, O_DIRECTORY | O_PATH);
+  if (dir_fd < 0)
     die("open: %m");
 
-  if (syscall(SYS_quotactl_fd, cwd_fd, quota_op, box_uid, dq_ptr) < 0)
+  if (syscall(SYS_quotactl_fd, dir_fd, quota_op, box_uid, dq_ptr) < 0)
     quotactl_error();
 
-  close(cwd_fd);
+  close(dir_fd);
+}
+
+bool
+set_quota(void)
+{
+  if (!block_quota && !inode_quota)
+    return false;
+
+  _raw_set_quota(block_quota, inode_quota);
 
   msg("Quota: Set block quota %d and inode quota %d\n", block_quota, inode_quota);
+  return true;
+}
+
+void reset_quota(void)
+{
+  _raw_set_quota(0, 0);
+  msg("Quota: Turned off\n");
 }
