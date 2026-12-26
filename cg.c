@@ -1,7 +1,7 @@
 /*
  *	Process Isolator -- Control Groups
  *
- *	(c) 2012-2024 Martin Mares <mj@ucw.cz>
+ *	(c) 2012-2026 Martin Mares <mj@ucw.cz>
  *	(c) 2012-2014 Bernard Blackham <bernard@blackham.com.au>
  */
 
@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/sched.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -353,6 +354,39 @@ cg_stats(void)
   cg_fclose(f);
 }
 
+static void
+cg_wait_until_empty(void)
+{
+  FILE *f = cg_fopen("cgroup.events");
+  bool warned = false;
+
+  for (;;)
+    {
+      rewind(f);
+      fflush(f);
+
+      char key[CG_BUFSIZE], val[CG_BUFSIZE];
+      while (cg_fread_kv(f, key, val))
+	{
+	  if (!strcmp(key, "populated") && !strcmp(val, "0"))
+	    {
+	      cg_fclose(f);
+	      return;
+	    }
+	}
+
+      if (!warned)
+	{
+	  msg("Waiting for the control group to depopulate\n");
+	  warned = true;
+	}
+
+      // Wait until the next event
+      struct pollfd pfd = { .fd = fileno(f), .events = POLLPRI, .revents = 0 };
+      poll(&pfd, 1, 100);	// Finite timeout just to be sure
+    }
+}
+
 void
 cg_remove(void)
 {
@@ -367,6 +401,7 @@ cg_remove(void)
       msg("Removing control group\n");
 
       cg_write("?cgroup.kill", "1\n");
+      cg_wait_until_empty();
 
       if (rmdir(path) < 0)
 	die("Cannot remove control group %s: %m", path);
