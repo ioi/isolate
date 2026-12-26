@@ -1180,7 +1180,10 @@ run(char **argv)
     box_proxy(argv);
 
   pid_t box_pid_inside_ns;
-  int n = read(status_pipes[0], &box_pid_inside_ns, sizeof(box_pid_inside_ns));
+  int n;
+  do
+    n = read(status_pipes[0], &box_pid_inside_ns, sizeof(box_pid_inside_ns));
+  while (n < 0 && errno == EINTR);
   if (n != sizeof(box_pid_inside_ns))
     die("Proxy failed before it passed box_pid: %m");
   find_box_pid();
