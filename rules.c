@@ -519,7 +519,7 @@ prepare_dir_rule(struct dir_rule *r, bool with_defaults)
 	{
 	  if (errno == ENOENT && (r->flags & DIR_FLAG_MAYBE))
 	    {
-	      msg("Not binding %s on %s (does not exist)\n", out, in);
+	      msg("Dir: Not binding %s on %s (does not exist)\n", out, in);
 	      r->flags |= DIR_FLAG_DISABLED;
 	      return;
 	    }
@@ -692,7 +692,7 @@ apply_dir_rule(struct dir_rule *r)
       mount_flags |= MS_BIND | MS_NOSUID;
       if (!(r->flags & DIR_FLAG_NOREC))
 	mount_flags |= MS_REC;
-      msg("Binding %s on %s (flags %lx)%s\n", out, in, mount_flags, mount_point_msg);
+      msg("Dir: Binding %s on %s (mount flags %lx)%s\n", out, in, mount_flags, mount_point_msg);
 
       /*
        *  This is tricky. We cannot run mount() with root privileges, since
@@ -717,7 +717,7 @@ apply_dir_rule(struct dir_rule *r)
       break;
 
     case DIR_RULE_FS:
-      msg("Mounting %s on %s (flags %lx)%s\n", out, in, mount_flags, mount_point_msg);
+      msg("Dir: Mounting %s on %s (mount flags %lx)%s\n", out, in, mount_flags, mount_point_msg);
       if (mount("none", root_in, out, mount_flags, "") < 0)
 	die("Cannot mount %s on %s: %m", out, in);
       if (!strcmp(in, "proc"))
@@ -730,7 +730,7 @@ apply_dir_rule(struct dir_rule *r)
       break;
 
     case DIR_RULE_SYMLINK:
-      msg("Symlinking %s -> %s\n", in, out);
+      msg("Dir: Symlinking %s -> %s\n", in, out);
       if (parent_with_mount)
 	die("Cannot create symlink %s below a mount point %s", in, parent_with_mount->rule->inside);
       make_dir_for(root_in);
@@ -739,7 +739,7 @@ apply_dir_rule(struct dir_rule *r)
       break;
 
     case DIR_RULE_MKDIR:
-      msg("Creating directory %s\n", in);
+      msg("Dir: Creating directory %s\n", in);
       if (parent_with_mount)
 	die("Cannot create directory %s below a mount point %s", in, parent_with_mount->rule->inside);
       make_dir(root_in);
