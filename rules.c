@@ -331,7 +331,7 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
       if (eq)
 	{
 	  if (!eq[0])
-	    return add_dir_rule(copy, NULL, DIR_RULE_BIND, flags);
+	    return add_dir_rule(copy, NULL, DIR_RULE_BIND, DIR_FLAG_DISABLED);
 	  if (eq[0] != '/' && strncmp(eq, "./", 2))
 	    return "Right-hand side must start with '/' or './'";
 	  return add_dir_rule(copy, eq, DIR_RULE_BIND, flags);
@@ -424,20 +424,13 @@ static void
 prepare_dir_rule(struct dir_rule *r, bool with_defaults)
 {
   if ((r->flags & DIR_FLAG_DEFAULT) && !with_defaults)
-    {
-      r->flags |= DIR_FLAG_DISABLED;
+    r->flags |= DIR_FLAG_DISABLED;
+
+  if (r->flags & DIR_FLAG_DISABLED)
       return;
-    }
 
   char *in = r->inside;
   char *out = r->outside;
-
-  if (!out)
-    {
-      msg("Not binding anything on %s\n", in);
-      r->flags |= DIR_FLAG_DISABLED;
-      return;
-    }
 
   switch (r->type)
     {
