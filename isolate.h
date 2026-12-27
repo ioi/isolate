@@ -41,6 +41,7 @@ char * __attribute__((format(printf,1,2))) xsprintf(const char *fmt, ...);
 void timespec_sub(const struct timespec *a, const struct timespec *b, struct timespec *result);
 
 int dir_exists(char *path);
+char *join_paths(const char *a, const char *b);
 void rmtree(char *path);
 void make_dir(char *path);
 void make_dir_for(char *path);

@@ -90,8 +90,7 @@ apply_env_rule(char **env, int *env_sizep, struct env_rule *r)
     {
       if (!r->val[0])
 	return;
-      new = xmalloc(r->var_len + 1 + strlen(r->val) + 1);
-      sprintf(new, "%s=%s", r->var, r->val);
+      new = xsprintf("%s=%s", r->var, r->val);
     }
   else
     {
@@ -338,11 +337,7 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
 	  return add_dir_rule(copy, eq, DIR_RULE_BIND, flags);
 	}
       else
-	{
-	  char *out = xmalloc(1 + strlen(copy) + 1);
-	  sprintf(out, "/%s", (copy[0] == '/' ? copy + 1 : copy));
-	  return add_dir_rule(copy, out, DIR_RULE_BIND, flags);
-	}
+	return add_dir_rule(copy, join_paths("/", copy), DIR_RULE_BIND, flags);
     case DIR_RULE_FS:
       if (!eq)
 	return "Missing filesystem name";
@@ -358,13 +353,11 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
        *  flat, so that we avoid writing to a directory which might have already
        *  tampered with in a previous run of the sandbox.
        */
-      char out[1024];
-      if (snprintf(out, sizeof(out), "./tmp/%s", copy) >= (int) sizeof(out))
-	die("Path too long");
+      char *out = xsprintf("./tmp/%s", copy);
       for (char *p = out + strlen("./tmp/"); *p; p++)
 	if (*p == '/')
 	  *p = ':';		// This is safe, there were no colons in "out"
-      return add_dir_rule(copy, xstrdup(out), type, flags | DIR_FLAG_RW);
+      return add_dir_rule(copy, out, type, flags | DIR_FLAG_RW);
     case DIR_RULE_SYMLINK:
       if (eq)
 	return add_dir_rule(copy, eq, type, flags);
@@ -579,9 +572,7 @@ apply_dir_rule(struct dir_rule *r)
 
   char *in = r->inside;
   char *out = r->outside;
-  char root_in[1024];
-  if (snprintf(root_in, sizeof(root_in), "root/%s", in) >= (int) sizeof(root_in))
-    die("Path too long");
+  char *root_in = join_paths("root", in);
 
   struct tree_node *node, *parent_with_mount;
   node = tree_lookup(in, &parent_with_mount);
@@ -690,6 +681,8 @@ apply_dir_rule(struct dir_rule *r)
     default:
       die("Internal error: Unknown rule type");
     }
+
+  free(root_in);
 }
 
 void

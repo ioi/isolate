@@ -52,6 +52,11 @@ char *xsprintf(const char *fmt, ...)
   return out;
 }
 
+char *join_paths(const char *a, const char *b)
+{
+  return xsprintf("%s%s%s", a, (*a && a[strlen(a)-1] != '/' ? "/" : ""), b);
+}
+
 void
 timespec_sub(const struct timespec *a, const struct timespec *b, struct timespec *result)
 {
