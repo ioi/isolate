@@ -157,66 +157,97 @@ setup_environment(void)
   return env;
 }
 
-/*** Directory rules ***/
+/*** Directory rules: Parsing ***/
 
-struct dir_rule {
-  char *inside;			// A relative path
-  char *outside;		// This can be an absolute path or a relative path starting with "./"
-  unsigned int flags;		// DIR_FLAG_xxx
-  struct dir_rule *next;
+enum dir_rule_type {
+  DIR_RULE_UNKNOWN,
+  DIR_RULE_BIND,
+  DIR_RULE_FS,
+  DIR_RULE_TMP,
+  DIR_RULE_SYMLINK,
+  DIR_RULE_MKDIR,
 };
 
 enum dir_rule_flags {
   DIR_FLAG_RW = 1,
   DIR_FLAG_NOEXEC = 2,
-  DIR_FLAG_FS = 4,
-  DIR_FLAG_MAYBE = 8,
-  DIR_FLAG_DEV = 16,
-  DIR_FLAG_TMP = 32,
-  DIR_FLAG_NOREC = 64,
-  DIR_FLAG_DEFAULT = 1U << 15,	// Used internally
-  DIR_FLAG_DISABLED = 1U << 16,	// Used internally
+  DIR_FLAG_MAYBE = 4,
+  DIR_FLAG_DEV = 8,
+  DIR_FLAG_NOREC = 16,
+  DIR_FLAG_AUTOLINK = 32,
+  // The following flags are used internally
+  DIR_FLAG_DEFAULT = 1U << 16,
+  DIR_FLAG_DISABLED = 1U << 17,
+  DIR_FLAG_MOUNT_POINT = 1U << 18,
+  DIR_FLAG_MOUNT_LEAF = 1U << 19,	// file or symlink
 };
 
-static const char * const dir_flag_names[] = { "rw", "noexec", "fs", "maybe", "dev", "tmp", "norec" };
+struct dir_rule {
+  char *inside;			// A relative path
+  char *outside;		// This can be an absolute path or a relative path starting with "./"
+  enum dir_rule_type type;
+  unsigned int flags;		// DIR_FLAG_xxx
+  struct dir_rule *next;
+};
+
+static const char * const dir_type_names[] = { ":", "bind", "fs", "tmp", "symlink", "mkdir" };
+static const char * const dir_flag_names[] = { "rw", "noexec", "maybe", "dev", "norec", "autolink" };
 
 static struct dir_rule *first_dir_rule;
 static struct dir_rule **last_dir_rule = &first_dir_rule;
 
 static char *
-sanitize_dir_path(char *path)
+sanitize_dir_path(char **ppath)
 {
+  char *old = *ppath;
+  char *new = xmalloc(strlen(old) + 1);
+  *ppath = new;
+
+  char *o = old;
+  char *n = new;
+
   // Strip leading slashes
-  while (*path == '/')
-    path++;
-  if (!*path)
-    return NULL;
+  while (*o == '/')
+    o++;
+  if (!*o)
+    return "Mouting over the root is not allowed";
 
-  // Check for ".." components
-  char *p = path;
-  while (*p)
+  // Scan components, remove ""/"." and reject ".."
+  while (*o)
     {
-      char *next = strchr(p, '/');
+      char *next = strchr(o, '/');
       if (!next)
-	next = p + strlen(p);
+	next = o + strlen(o);
 
-      int len = next - p;
-      if (len == 2 && !memcmp(p, "..", 2))
-	return NULL;
+      size_t len = next - o;
+      if (len == 0)
+	;
+      else if (len == 1 && !memcmp(o, ".", 1))
+	;
+      else if (len == 2 && !memcmp(o, "..", 2))
+	return "'..' in paths is not allowed";
+      else
+	{
+	  if (n != new)
+	    *n++ = '/';
+	  memcpy(n, o, len);
+	  n += len;
+	}
 
-      p = *next ? next+1 : next;
+      o = *next ? next+1 : next;
     }
 
-  return path;
+  *n = 0;
+  return NULL;
 }
 
 static const char *
-add_dir_rule(char *in, char *out, unsigned int flags)
+add_dir_rule(char *in, char *out, enum dir_rule_type type, unsigned int flags)
 {
   // Make sure that "in" does not try to escape the box
-  in = sanitize_dir_path(in);
-  if (!in)
-    return "Invalid path";
+  const char *err = sanitize_dir_path(&in);
+  if (err)
+    return err;
 
   // Override an existing rule
   struct dir_rule *r;
@@ -234,17 +265,18 @@ add_dir_rule(char *in, char *out, unsigned int flags)
       r->next = NULL;
     }
   r->outside = out;
+  r->type = type;
   r->flags = flags;
   return NULL;
 }
 
 static bool
-parse_dir_option(char *opt, unsigned int *dest)
+parse_dir_option(char *given, const char * const opt_names[], unsigned int num_options, unsigned int *dest)
 {
-  for (unsigned int i = 0; i < ARRAY_SIZE(dir_flag_names); i++)
-    if (!strcmp(opt, dir_flag_names[i]))
+  for (unsigned int i = 0; i < num_options; i++)
+    if (!strcmp(given, opt_names[i]))
       {
-	*dest = 1U << i;
+	*dest = i;
 	return true;
       }
   return false;
@@ -265,6 +297,7 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
   char *copy = xstrdup(arg);
 
   char *colon = strchr(copy, ':');
+  enum dir_rule_type type = DIR_RULE_UNKNOWN;
   unsigned int flags = ext_flags;
   while (colon)
     {
@@ -273,11 +306,18 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
       char *next = strchr(opt, ':');
       if (next)
 	*next = 0;
-      unsigned flag;
-      if (!parse_dir_option(opt, &flag))
+      unsigned int flag;
+      if (parse_dir_option(opt, dir_type_names, ARRAY_SIZE(dir_type_names), &flag))
+	{
+	  if (type != DIR_RULE_UNKNOWN)
+	    die("A single rule can have at most one type");
+	  type = flag;
+	}
+      else if (parse_dir_option(opt, dir_flag_names, ARRAY_SIZE(dir_flag_names), &flag))
+	flags |= (1U << flag);
+      else
 	// We leak memory, but we are going to die anyway
 	return xsprintf("Unknown option '%s'", opt);
-      flags |= flag;
       colon = next;
     }
 
@@ -285,19 +325,31 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
   if (eq)
     *eq++ = 0;
 
-  if ((flags & DIR_FLAG_FS) && (flags & DIR_FLAG_TMP))
-    return "Flags 'fs' and 'tmp' are mutually exclusive";
-
-  if (flags & DIR_FLAG_FS)
+  switch (type)
     {
+    case DIR_RULE_UNKNOWN:
+    case DIR_RULE_BIND:
+      if (eq)
+	{
+	  if (!eq[0])
+	    return add_dir_rule(copy, NULL, DIR_RULE_BIND, flags);
+	  if (eq[0] != '/' && strncmp(eq, "./", 2))
+	    return "Right-hand side must start with '/' or './'";
+	  return add_dir_rule(copy, eq, DIR_RULE_BIND, flags);
+	}
+      else
+	{
+	  char *out = xmalloc(1 + strlen(copy) + 1);
+	  sprintf(out, "/%s", (copy[0] == '/' ? copy + 1 : copy));
+	  return add_dir_rule(copy, out, DIR_RULE_BIND, flags);
+	}
+    case DIR_RULE_FS:
       if (!eq)
 	return "Missing filesystem name";
       if (!valid_filesystem_p(eq))
 	return "This filesystem is not supported";
-      return add_dir_rule(copy, eq, flags);
-    }
-  else if (flags & DIR_FLAG_TMP)
-    {
+      return add_dir_rule(copy, eq, type, flags);
+    case DIR_RULE_TMP:
       if (eq)
 	return "Temporary directory mounts do not have a right-hand side";
       /*
@@ -307,25 +359,24 @@ set_dir_action_ext(const char *arg, unsigned int ext_flags)
        *  tampered with in a previous run of the sandbox.
        */
       char out[1024];
-      snprintf(out, sizeof(out), "./tmp/%s", copy);
+      if (snprintf(out, sizeof(out), "./tmp/%s", copy) >= (int) sizeof(out))
+	die("Path too long");
       for (char *p = out + strlen("./tmp/"); *p; p++)
 	if (*p == '/')
 	  *p = ':';		// This is safe, there were no colons in "out"
-      return add_dir_rule(copy, xstrdup(out), flags | DIR_FLAG_RW);
-    }
-  else if (eq)
-    {
-      if (!eq[0])
-	return add_dir_rule(copy, NULL, flags);
-      if (eq[0] != '/' && strncmp(eq, "./", 2))
-	return "Right-hand side must start with '/' or './'";
-      return add_dir_rule(copy, eq, flags);
-    }
-  else
-    {
-      char *out = xmalloc(1 + strlen(copy) + 1);
-      sprintf(out, "/%s", copy);
-      return add_dir_rule(copy, out, flags);
+      return add_dir_rule(copy, xstrdup(out), type, flags | DIR_FLAG_RW);
+    case DIR_RULE_SYMLINK:
+      if (eq)
+	return add_dir_rule(copy, eq, type, flags);
+      else
+	die("Symlink rules must have a right-hand side");
+    case DIR_RULE_MKDIR:
+      if (eq)
+	die("Make directory rules must not have a right-hand side");
+      else
+	return add_dir_rule(copy, copy, type, flags);
+    default:
+      die("Internal error: Unknown rule type");
     }
 }
 
@@ -347,15 +398,17 @@ void
 init_dir_rules(void)
 {
   set_dir_action_default("box=./box:rw");
-  set_dir_action_default("bin");
+  set_dir_action_default("bin:autolink");
   set_dir_action_default("dev:dev:norec");
   set_dir_action_default("dev/shm=tmpfs:fs:rw");
-  set_dir_action_default("lib");
-  set_dir_action_default("lib64:maybe");
+  set_dir_action_default("lib:autolink");
+  set_dir_action_default("lib64:maybe:autolink");
   set_dir_action_default("proc=proc:fs");
   set_dir_action_default("tmp:tmp");
   set_dir_action_default("usr");
 }
+
+/*** Directory Rules: Application ***/
 
 static void
 set_cap_sys_admin(void)
@@ -374,123 +427,279 @@ set_cap_sys_admin(void)
   cap_free(caps);
 }
 
-void
-apply_dir_rules(int with_defaults)
+static void
+prepare_dir_rule(struct dir_rule *r, bool with_defaults)
 {
-  /*
-   * Before mounting anything, we create all mount points inside the box.
-   * This is necessary to avoid bypassing directory permissions. If you
-   * want nested binds, you have to create the mount points explicitly.
-   */
-  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+  if ((r->flags & DIR_FLAG_DEFAULT) && !with_defaults)
     {
-      if (!with_defaults && (r->flags & DIR_FLAG_DEFAULT))
-        continue;
-
-      char *in = r->inside;
-      char *out = r->outside;
-
-      if (!out)
-	{
-	  msg("Not binding anything on %s\n", in);
-	  r->flags |= DIR_FLAG_DISABLED;
-	  continue;
-	}
-
-      if (r->flags & DIR_FLAG_MAYBE)
-	{
-	  switch_fsid_to_caller();
-	  bool exists = dir_exists(out);
-	  switch_fsid_back();
-	  if (!exists)
-	    {
-	      msg("Not binding %s on %s (does not exist)\n", out, r->inside);
-	      r->flags |= DIR_FLAG_DISABLED;
-	      continue;
-	    }
-	}
-
-      char root_in[1024];
-      snprintf(root_in, sizeof(root_in), "root/%s", in);
-      make_dir(root_in);
+      r->flags |= DIR_FLAG_DISABLED;
+      return;
     }
 
-  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+  char *in = r->inside;
+  char *out = r->outside;
+
+  if (!out)
     {
-      if (r->flags & DIR_FLAG_DISABLED)
-	continue;
-      if (!with_defaults && (r->flags & DIR_FLAG_DEFAULT))
-        continue;
+      msg("Not binding anything on %s\n", in);
+      r->flags |= DIR_FLAG_DISABLED;
+      return;
+    }
 
-      char *in = r->inside;
-      char *out = r->outside;
-      char root_in[1024];
-      snprintf(root_in, sizeof(root_in), "root/%s", in);
+  switch (r->type)
+    {
+    case DIR_RULE_BIND:
+      // Check that the source directory exists and possibly modify/skip the rule
+      switch_fsid_to_caller();
+      struct stat st;
+      int stat_ok = (r->flags & DIR_FLAG_AUTOLINK) ? lstat(out, &st) : stat(out, &st);
+      switch_fsid_back();
 
-      if (r->flags & DIR_FLAG_TMP)
+      if (stat_ok < 0)
 	{
-	  make_dir(out);
-	  if (chown(out, box_uid, box_gid) < 0)
-	    die("Cannot chown %s: %m", out);
-	  if (chmod(out, 0700) < 0)
-	    die("Cannot chmod %s: %m", out);
-	}
-
-      unsigned long mount_flags = 0;
-      if (!(r->flags & DIR_FLAG_RW))
-	mount_flags |= MS_RDONLY;
-      if (r->flags & DIR_FLAG_NOEXEC)
-	mount_flags |= MS_NOEXEC;
-      if (!(r->flags & DIR_FLAG_DEV))
-	mount_flags |= MS_NODEV;
-
-      if (r->flags & DIR_FLAG_FS)
-	{
-	  msg("Mounting %s on %s (flags %lx)\n", out, in, mount_flags);
-	  if (mount("none", root_in, out, mount_flags, "") < 0)
-	    die("Cannot mount %s on %s: %m", out, in);
-	  if (!strcmp(in, "proc"))
+	  if (errno == ENOENT && (r->flags & DIR_FLAG_MAYBE))
 	    {
-	      // If we are mounting procfs, add hidepid=2, so that only the processes
-	      // of the same user are visible. This has to be done as a remount.
-	      if (mount("none", root_in, out, MS_REMOUNT | mount_flags, "hidepid=2") < 0)
-		die("Cannot re-mount proc with hidepid option: %m");
+	      msg("Not binding %s on %s (does not exist)\n", out, in);
+	      r->flags |= DIR_FLAG_DISABLED;
+	      return;
 	    }
+	  else
+	    die("Cannot mount %s on %s: %m", out, in);
+	}
+      else if (S_ISDIR(st.st_mode))
+	r->flags |= DIR_FLAG_MOUNT_POINT;
+      else if (S_ISREG(st.st_mode))
+	r->flags |= DIR_FLAG_MOUNT_LEAF;
+      else if (S_ISLNK(st.st_mode))
+	{
+	  // We are trying to bind-mount a symlink in autolink mode,
+	  // so convert the rule to a symlink rule.
+	  r->type = DIR_RULE_SYMLINK;
+	  r->flags |= DIR_FLAG_MOUNT_LEAF;
+	  char dest[1024];
+	  int len = readlink(out, dest, sizeof(dest));
+	  if (len < 0)
+	    die("Cannot read symlink %s: %m", out);
+	  else if (len >= (int) sizeof(dest) - 1)
+	    die("Cannot read symlink %s: Destination too long", out);
+	  dest[len] = 0;
+	  r->outside = xstrdup(dest);
 	}
       else
+	die("Cannot mount %s on %s: Unknown file type", out, in);
+      break;
+    case DIR_RULE_FS:
+    case DIR_RULE_TMP:
+      r->flags |= DIR_FLAG_MOUNT_POINT;
+      break;
+    case DIR_RULE_SYMLINK:
+      r->flags |= DIR_FLAG_MOUNT_LEAF;
+      break;
+    case DIR_RULE_MKDIR:
+      break;
+    default:
+      die("Internal error: Unknown rule type");
+    }
+}
+
+// We maintain the hierarchy of rule destinations, so that we can detect nested mounts
+struct tree_node {
+    struct tree_node *next_sibling, *first_child;
+    char *name;
+    struct dir_rule *rule;
+};
+
+static struct tree_node tree_root;
+
+static struct tree_node *
+tree_lookup(const char *path, struct tree_node **nearest_with_mount)
+{
+  *nearest_with_mount = NULL;
+
+  struct tree_node *n = &tree_root;
+  const char *p = path;
+  while (*p)
+    {
+      if (n->rule)
 	{
-	  mount_flags |= MS_BIND | MS_NOSUID;
-	  if (!(r->flags & DIR_FLAG_NOREC))
-	    mount_flags |= MS_REC;
-	  msg("Binding %s on %s (flags %lx)\n", out, in, mount_flags);
+	  if (n->rule->flags & DIR_FLAG_MOUNT_POINT)
+	    *nearest_with_mount = n;
+	  if (n->rule->flags & DIR_FLAG_MOUNT_LEAF)
+	    die("Cannot apply a rule for %s below a mounted file/symlink %s", path, n->rule->inside);
+	}
 
-	  /*
-	   *  This is tricky. We cannot run mount() with root privileges, since
-	   *  it could be used to bypass access control if the mounted path
-	   *  contains elements inaccessible to the user running isolate.
-	   *
-	   *  We switch effective UID and GID back to the calling user (which clears
-	   *  all capabilities, but keeps them in the permitted set) and then
-	   *  enable CAP_SYS_ADMIN. So we have CAP_SYS_ADMIN (needed for mount),
-	   *  but not CAP_DAC_OVERRIDE (which allows to bypass permission checks).
-	   */
+      // All paths are already sanitized, so there are no ""/"."/".." components
+      const char *next = strchr(p, '/');
+      if (!next)
+	next = p + strlen(p);
 
-	  if (setresuid(orig_uid, orig_uid, 0) < 0 ||
-	      setresgid(orig_gid, orig_gid, 0) < 0)
-	    die("Cannot switch UID and GID: %m");
+      size_t len = next - p;
+      struct tree_node *child = n->first_child;
+      while (child && !(strlen(child->name) == len && !memcmp(child->name, p, len)))
+	child = child->next_sibling;
 
-	  set_cap_sys_admin();
+      if (!child)
+	{
+	  child = xmalloc(sizeof(*child));
+	  child->next_sibling = n->first_child;
+	  n->first_child = child;
+	  child->first_child = NULL;
+	  child->name = xmalloc(len + 1);
+	  memcpy(child->name, p, len);
+	  child->name[len] = 0;
+	  child->rule = NULL;
+	}
 
-	  // Most mount flags need remount to work
-	  if (mount(out, root_in, "none", mount_flags, "") < 0 ||
-	      mount(out, root_in, "none", MS_REMOUNT | mount_flags, "") < 0)
-	    die("Cannot mount %s on %s: %m", out, in);
+      n = child;
+      p = *next ? next+1 : next;
+    }
 
-	  if (setresuid(orig_uid, 0, orig_uid) < 0 ||
-	      setresgid(orig_gid, 0, orig_gid) < 0)
-	    die("Cannot switch UID and GID: %m");
+  return n;
+}
+
+static void switch_cred_to_orig(void)
+{
+  if (setresuid(orig_uid, orig_uid, 0) < 0 ||
+    setresgid(orig_gid, orig_gid, 0) < 0)
+    die("Cannot switch UID and GID: %m");
+}
+
+static void switch_cred_back(void)
+{
+  if (setresuid(orig_uid, 0, orig_uid) < 0 ||
+    setresgid(orig_gid, 0, orig_gid) < 0)
+    die("Cannot switch UID and GID: %m");
+}
+
+static void
+apply_dir_rule(struct dir_rule *r)
+{
+  if (r->flags & DIR_FLAG_DISABLED)
+    return;
+
+  char *in = r->inside;
+  char *out = r->outside;
+  char root_in[1024];
+  if (snprintf(root_in, sizeof(root_in), "root/%s", in) >= (int) sizeof(root_in))
+    die("Path too long");
+
+  struct tree_node *node, *parent_with_mount;
+  node = tree_lookup(in, &parent_with_mount);
+
+  if (node->rule)
+    die("This cannot happen: Multiple rules for the same node have not got merged");
+  node->rule = r;
+
+  const char *mount_point_msg = "";
+  if (r->flags & DIR_FLAG_MOUNT_POINT)
+    {
+      if (parent_with_mount)
+	mount_point_msg = ", not creating nested mount point";
+      else
+	make_dir(root_in);
+    }
+  else if ((r->flags & DIR_FLAG_MOUNT_LEAF) && r->type == DIR_RULE_BIND)
+    {
+      if (parent_with_mount)
+	mount_point_msg = ", not creating nested mount point";
+      else
+	{
+	  make_dir_for(root_in);
+	  int fd = open(root_in, O_RDWR | O_CREAT, 0666);
+	  if (fd < 0)
+	    die("Cannot create destination %s for mount %s: %m", in, out);
+	  close(fd);
 	}
     }
+
+  unsigned long mount_flags = 0;
+  if (!(r->flags & DIR_FLAG_RW))
+    mount_flags |= MS_RDONLY;
+  if (r->flags & DIR_FLAG_NOEXEC)
+    mount_flags |= MS_NOEXEC;
+  if (!(r->flags & DIR_FLAG_DEV))
+    mount_flags |= MS_NODEV;
+
+  switch (r->type)
+    {
+    case DIR_RULE_TMP:
+      make_dir(out);
+      if (chown(out, box_uid, box_gid) < 0)
+	die("Cannot chown %s: %m", out);
+      if (chmod(out, 0700) < 0)
+	die("Cannot chmod %s: %m", out);
+      /* Fall through */
+
+    case DIR_RULE_BIND:
+      mount_flags |= MS_BIND | MS_NOSUID;
+      if (!(r->flags & DIR_FLAG_NOREC))
+	mount_flags |= MS_REC;
+      msg("Binding %s on %s (flags %lx)%s\n", out, in, mount_flags, mount_point_msg);
+
+      /*
+       *  This is tricky. We cannot run mount() with root privileges, since
+       *  it could be used to bypass access control if the mounted path
+       *  contains elements inaccessible to the user running isolate.
+       *
+       *  We switch effective UID and GID back to the calling user (which clears
+       *  all capabilities, but keeps them in the permitted set) and then
+       *  enable CAP_SYS_ADMIN. So we have CAP_SYS_ADMIN (needed for mount),
+       *  but not CAP_DAC_OVERRIDE (which allows to bypass permission checks).
+       */
+
+      switch_cred_to_orig();
+      set_cap_sys_admin();
+
+      // Most mount flags need remount to work
+      if (mount(out, root_in, "none", mount_flags, "") < 0 ||
+	mount(out, root_in, "none", MS_REMOUNT | mount_flags, "") < 0)
+	die("Cannot mount %s on %s: %m", out, in);
+
+      switch_cred_back();
+      break;
+
+    case DIR_RULE_FS:
+      msg("Mounting %s on %s (flags %lx)%s\n", out, in, mount_flags, mount_point_msg);
+      if (mount("none", root_in, out, mount_flags, "") < 0)
+	die("Cannot mount %s on %s: %m", out, in);
+      if (!strcmp(in, "proc"))
+	{
+	  // If we are mounting procfs, add hidepid=2, so that only the processes
+	  // of the same user are visible. This has to be done as a remount.
+	  if (mount("none", root_in, out, MS_REMOUNT | mount_flags, "hidepid=2") < 0)
+	    die("Cannot re-mount proc with hidepid option: %m");
+	}
+      break;
+
+    case DIR_RULE_SYMLINK:
+      msg("Symlinking %s -> %s\n", in, out);
+      if (parent_with_mount)
+	die("Cannot create symlink %s below a mount point %s", in, parent_with_mount->rule->inside);
+      make_dir_for(root_in);
+      if (symlink(out, root_in) < 0)
+	die("Cannot create symlink %s -> %s: %m", in, out);
+      break;
+
+    case DIR_RULE_MKDIR:
+      msg("Creating directory %s\n", in);
+      if (parent_with_mount)
+	die("Cannot create directory %s below a mount point %s", in, parent_with_mount->rule->inside);
+      make_dir(root_in);
+      break;
+
+    default:
+      die("Internal error: Unknown rule type");
+    }
+}
+
+void
+apply_dir_rules(bool with_defaults)
+{
+  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+    prepare_dir_rule(r, with_defaults);
+
+  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+    apply_dir_rule(r);
 }
 
 /*** Disk quotas ***/

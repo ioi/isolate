@@ -80,7 +80,7 @@ static int redir_stderr_to_stdout;
 static char *set_cwd;
 static int share_net;
 static int inherit_fds;
-static int default_dirs = 1;
+static bool default_dirs = true;
 static int tty_hack;
 static bool special_files;
 static bool wait_if_busy;
@@ -1231,13 +1231,17 @@ Options:\n\
     --dir=<in>=<out>\tMake a directory <out> outside visible as <in> inside\n\
     --dir=<in>=\t\tDelete a previously defined directory rule (even a default one)\n\
     --dir=...:<opt>\tSpecify options for a rule:\n\
-\t\t\t\tdev\tAllow access to block/char devices\n\
-\t\t\t\tfs\tMount a filesystem (e.g., --dir=/proc:proc:fs)\n\
-\t\t\t\tmaybe\tSkip the rule if <out> does not exist\n\
-\t\t\t\tnoexec\tDo not allow execution of binaries\n\
-\t\t\t\tnorec\tDo not bind the directory recursively\n\
-\t\t\t\trw\tAllow read-write access\n\
-\t\t\t\ttmp\tCreate as a temporary directory (implies rw)\n\
+\t\t\t    autolink  If <out> is a symlink, copy it instead of mounting\n\
+\t\t\t              its destination\n\
+\t\t\t    dev       Allow access to block/char devices\n\
+\t\t\t    fs        Mount a filesystem (e.g., --dir=/proc:proc:fs)\n\
+\t\t\t    maybe     Skip the rule if <out> does not exist\n\
+\t\t\t    mkdir     Create as an empty directory\n\
+\t\t\t    noexec    Do not allow execution of binaries\n\
+\t\t\t    norec     Do not bind the directory recursively\n\
+\t\t\t    rw        Allow read-write access\n\
+\t\t\t    symlink   Create as a symbolic link\n\
+\t\t\t    tmp       Create as a temporary directory (implies rw)\n\
 -D, --no-default-dirs\tDo not add default directory rules\n\
 -f, --fsize=<size>\tMax size (in KB) of files that can be created\n\
 -E, --env=<var>\t\tInherit the environment variable <var> from the parent process\n\
@@ -1386,7 +1390,7 @@ main(int argc, char **argv)
 	  usage("Invalid directory rule '%s': %s\n", optarg, err);
 	break;
       case 'D':
-        default_dirs = 0;
+        default_dirs = false;
         break;
       case 'e':
 	pass_environ = 1;
