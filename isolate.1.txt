@@ -187,25 +187,47 @@ The sandboxed process gets its own filesystem namespace, which contains only sub
 requested by directory rules:
 
 *-d, --dir=*'in'*=*'out'[*:*'options']::
-	Bind the directory 'out' as seen by the caller to the path 'in' inside the sandbox.
-	Multiple options can be separated by colons.
-	If there already was a directory rule for 'in', it is replaced.
+	Bind the directory or file 'out' as seen by the caller to the path 'in' inside the sandbox.
+	The path 'out' must be either absolute or start with "`./`".
 
 *-d, --dir=*'dir'[*:*'options']::
 	Bind the directory +/+'dir' to 'dir' inside the sandbox.
 	Multiple options can be separated by colons.
-	If there already was a directory rule for 'in', it is replaced.
+
+*-d, --dir=*'in'*=*'fs'*:fs*[*:*'options']::
+	Mount a device-less filesystem 'fs' on the path 'in' inside the sandbox.
+	Currently, only the following filesystems are supported:
+	'proc', 'sysfs', 'tmpfs', 'devpts'.
+
+*-d, --dir=*'in'*:tmp*[*:*'options']::
+	Bind a freshly created temporary directory writeable by the sandbox user
+	on the path 'in' inside the sandbox. The *rw* option is turned on by default.
+
+*-d, --dir=*'in'*=*'dest'*:symlink*[*:*'options']::
+	Create a symbolic link with the path 'in' inside the sandbox,
+	pointing to the destination 'dest'.
+
+*-d, --dir=*'in'*:mkdir*[*:*'options']::
+	Create an empty directory 'in' inside the sandbox.
 
 *-d, --dir=*'in'*=*::
-	Remove a directory rule for the path 'in' inside the sandbox.
+	If there is a directory rule for the path 'in' inside the sandbox, disable it.
 
 *-D, --no-default-dirs*::
 	Omit the default set of directory rules (see below). Care has to be taken to specify
 	the correct set of rules (using *--dir*) for the executed program to run
 	correctly. In particular, +/box+ has to be bound.
 
-Unless specified otherwise, all directories are bound read-only and restricted (no devices,
-no setuid binaries). This behavior can be modified using the 'options':
+*--root=*'dir'*::
+	Create directory rules for binding all files, directories, and symlinks
+	that are direct descendants of the directory 'dir'. Default directory rules (see below)
+	that bind directories from the host system are replaced; other default rules (e.g., for `/tmp`)
+	are not.
+
+The behavior of directory rules can be further modified using the following options.
+If there are multiple options, they are separated by colons.
+Unless overridden by options, all directories are bound read-only and restricted (no devices,
+no setuid binaries).
 
 *rw*::
 	Allow read-write access.
@@ -219,18 +241,12 @@ no setuid binaries). This behavior can be modified using the 'options':
 *maybe*::
 	Silently ignore the rule if the directory to be bound does not exist.
 
-*fs*::
-	Instead of binding a directory, mount a device-less filesystem called 'out'.
-	Currently, only the following filesystems are supported:
-	'proc', 'sysfs', 'tmpfs', 'devpts'.
-
-*tmp*::
-	Bind a freshly created temporary directory writeable for the sandbox user.
-	Accepts no 'out', implies *rw*.
-
 *norec*::
 	Do not bind recursively. Without this option, mount points in the outside
 	directory tree are automatically propagated to the sandbox.
+
+*autolink*::
+	If the 'out' is a symbolic link, change the rule to a symlink rule.
 
 Unless *--no-default-dirs* is specified, the following rules are added automatically:
 
@@ -245,6 +261,8 @@ Unless *--no-default-dirs* is specified, the following rules are added automatic
 * +/lib+ and +/lib64+ (read-only bind mount, the latter only if it exists)
 
 * +/proc+ (proc filesystem with only current user's processes visible)
+
+* +/run+ (read-write temporary directory)
 
 * +/tmp+ (read-write temporary directory)
 
