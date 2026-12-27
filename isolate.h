@@ -62,6 +62,7 @@ char **setup_environment(void);
 
 void init_dir_rules(void);
 const char *set_dir_action(const char *arg);
+void set_dir_rules_for_root(const char *root);
 void apply_dir_rules(bool with_defaults);
 
 bool set_quota(void);

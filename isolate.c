@@ -1254,6 +1254,7 @@ Options:\n\
 -M, --meta=<file>\tOutput process information to <file> (name:value)\n\
 -n, --open-files=<max>\tLimit number of open files to <max> (default: 1024, 0=unlimited)\n\
 -q, --quota=<blk>,<ino>\tSet disk quota to <blk> blocks and <ino> inodes\n\
+    --root=<dir>\tBind all top-level directories of <dir> inside the sandbox\n\
     --share-net\t\tShare network namespace with the parent process\n\
 -s, --silent\t\tDo not print status messages except for fatal errors\n\
     --special-files\tKeep non-regular files (symlinks etc.) produced inside sandbox\n\
@@ -1300,6 +1301,7 @@ enum opt_code {
   OPT_PRINT_CG_ROOT,
   OPT_CHECK_CONFIG,
   OPT_SYSCALL_FLAGS,
+  OPT_ROOT,
 };
 
 static const char short_opts[] = "b:c:d:DeE:f:i:k:m:M:n:o:p::q:r:st:vw:x:";
@@ -1332,6 +1334,7 @@ static const struct option long_opts[] = {
   { "stack",		1, NULL, 'k' },
   { "open-files",	1, NULL, 'n' },
   { "print-cg-root",	0, NULL, OPT_PRINT_CG_ROOT },
+  { "root",		1, NULL, OPT_ROOT },
   { "special-files",	0, NULL, OPT_SPECIAL_FILES },
   { "stderr",		1, NULL, 'r' },
   { "stderr-to-stdout",	0, NULL, OPT_STDERR_TO_STDOUT },
@@ -1499,6 +1502,9 @@ main(int argc, char **argv)
 	break;
       case OPT_SYSCALL_FLAGS:
 	syscall_flags_opt = opt_uint(optarg);
+	break;
+      case OPT_ROOT:
+	set_dir_rules_for_root(optarg);
 	break;
       default:
 	usage(NULL);

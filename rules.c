@@ -7,6 +7,7 @@
 
 #include "isolate.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -174,11 +175,13 @@ enum dir_rule_flags {
   DIR_FLAG_DEV = 8,
   DIR_FLAG_NOREC = 16,
   DIR_FLAG_AUTOLINK = 32,
+  DIR_FLAG_ROOT = 64,		// Relative to host's root (used in built-in rules only)
   // The following flags are used internally
   DIR_FLAG_DEFAULT = 1U << 16,
   DIR_FLAG_DISABLED = 1U << 17,
   DIR_FLAG_MOUNT_POINT = 1U << 18,
   DIR_FLAG_MOUNT_LEAF = 1U << 19,	// file or symlink
+  DIR_FLAG_NO_OVERRIDE = 1U << 20,	// A new rule with this flag does not override an existing one
 };
 
 struct dir_rule {
@@ -190,7 +193,7 @@ struct dir_rule {
 };
 
 static const char * const dir_type_names[] = { ":", "bind", "fs", "tmp", "symlink", "mkdir" };
-static const char * const dir_flag_names[] = { "rw", "noexec", "maybe", "dev", "norec", "autolink" };
+static const char * const dir_flag_names[] = { "rw", "noexec", "maybe", "dev", "norec", "autolink", "root" };
 
 static struct dir_rule *first_dir_rule;
 static struct dir_rule **last_dir_rule = &first_dir_rule;
@@ -252,7 +255,11 @@ add_dir_rule(char *in, char *out, enum dir_rule_type type, unsigned int flags)
   struct dir_rule *r;
   for (r = first_dir_rule; r; r = r->next)
     if (!strcmp(r->inside, in))
-      break;
+      {
+	if ((flags & DIR_FLAG_NO_OVERRIDE) && !(r->flags & DIR_FLAG_DISABLED))
+	  return NULL;
+	break;
+      }
 
   // Add a new rule
   if (!r)
@@ -265,7 +272,7 @@ add_dir_rule(char *in, char *out, enum dir_rule_type type, unsigned int flags)
     }
   r->outside = out;
   r->type = type;
-  r->flags = flags;
+  r->flags = flags & ~DIR_FLAG_NO_OVERRIDE;
   return NULL;
 }
 
@@ -391,14 +398,53 @@ void
 init_dir_rules(void)
 {
   set_dir_action_default("box=./box:rw");
-  set_dir_action_default("bin:autolink");
+  set_dir_action_default("bin:autolink:root");
   set_dir_action_default("dev:dev:norec");
   set_dir_action_default("dev/shm=tmpfs:fs:rw");
-  set_dir_action_default("lib:autolink");
-  set_dir_action_default("lib64:maybe:autolink");
+  set_dir_action_default("lib:autolink:root");
+  set_dir_action_default("lib64:maybe:autolink:root");
   set_dir_action_default("proc=proc:fs");
+  set_dir_action_default("run:tmp");
   set_dir_action_default("tmp:tmp");
-  set_dir_action_default("usr");
+  set_dir_action_default("usr:root");
+}
+
+void
+set_dir_rules_for_root(const char *root)
+{
+  // Disable existing root rules
+  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+    if (r->flags & DIR_FLAG_ROOT)
+      r->flags |= DIR_FLAG_DISABLED;
+
+  if (root[0] != '/')
+    die("--root must be an absolute path");
+
+  switch_fsid_to_caller();
+    {
+      DIR *dir = opendir(root);
+      if (!dir)
+	die("Cannot scan directory %s: %m", root);
+
+      struct dirent *de;
+      while (de = readdir(dir))
+	{
+	  if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+	    continue;
+
+	  char *path = join_paths(root, de->d_name);
+	  struct stat st;
+	  if (lstat(path, &st) < 0)
+	    die("Cannot stat %s: %m", path);
+
+	  if (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode) || S_ISLNK(st.st_mode))
+	    add_dir_rule(xstrdup(de->d_name), xstrdup(path), DIR_RULE_BIND, DIR_FLAG_ROOT | DIR_FLAG_AUTOLINK | DIR_FLAG_NO_OVERRIDE);
+	  else
+	    msg("Root: Ignoring %s which is not a file/directory/symlink\n", root);
+	}
+      closedir(dir);
+    }
+  switch_fsid_back();
 }
 
 /*** Directory Rules: Application ***/
