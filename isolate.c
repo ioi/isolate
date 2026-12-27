@@ -80,7 +80,6 @@ static int redir_stderr_to_stdout;
 static char *set_cwd;
 static int share_net;
 static int inherit_fds;
-static bool default_dirs = true;
 static int tty_hack;
 static bool special_files;
 static bool wait_if_busy;
@@ -707,7 +706,7 @@ setup_root(void)
   if (mount("none", "root", "tmpfs", 0, "mode=755") < 0)
     die("Cannot mount root ramdisk: %m");
 
-  apply_dir_rules(default_dirs);
+  apply_dir_rules();
 
   if (chroot("root") < 0)
     die("Chroot failed: %m");
@@ -1393,7 +1392,7 @@ main(int argc, char **argv)
 	  usage("Invalid directory rule '%s': %s\n", optarg, err);
 	break;
       case 'D':
-        default_dirs = false;
+	disable_default_dir_rules();
         break;
       case 'e':
 	pass_environ = 1;

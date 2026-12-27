@@ -411,6 +411,14 @@ init_dir_rules(void)
 }
 
 void
+disable_default_dir_rules(void)
+{
+  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+    if (r->flags & DIR_FLAG_DEFAULT)
+      r->flags |= DIR_FLAG_DISABLED;
+}
+
+void
 set_dir_rules_for_root(const char *root)
 {
   // Disable existing root rules
@@ -495,11 +503,8 @@ set_cap_sys_admin(void)
 }
 
 static void
-prepare_dir_rule(struct dir_rule *r, bool with_defaults)
+prepare_dir_rule(struct dir_rule *r)
 {
-  if ((r->flags & DIR_FLAG_DEFAULT) && !with_defaults)
-    r->flags |= DIR_FLAG_DISABLED;
-
   if (r->flags & DIR_FLAG_DISABLED)
       return;
 
@@ -753,13 +758,13 @@ apply_dir_rule(struct dir_rule *r)
 }
 
 void
-apply_dir_rules(bool with_defaults)
+apply_dir_rules(void)
 {
   if (verbose > 1)
     dump_dir_rules();
 
   for (struct dir_rule *r = first_dir_rule; r; r=r->next)
-    prepare_dir_rule(r, with_defaults);
+    prepare_dir_rule(r);
 
   for (struct dir_rule *r = first_dir_rule; r; r=r->next)
     apply_dir_rule(r);
