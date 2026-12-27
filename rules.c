@@ -194,6 +194,7 @@ struct dir_rule {
 
 static const char * const dir_type_names[] = { ":", "bind", "fs", "tmp", "symlink", "mkdir" };
 static const char * const dir_flag_names[] = { "rw", "noexec", "maybe", "dev", "norec", "autolink", "root" };
+static const char * const dir_internal_flag_names[] = { "default", "disabled", "mount-point", "mount-leaf", "no-override" };
 
 static struct dir_rule *first_dir_rule;
 static struct dir_rule **last_dir_rule = &first_dir_rule;
@@ -445,6 +446,33 @@ set_dir_rules_for_root(const char *root)
       closedir(dir);
     }
   switch_fsid_back();
+}
+
+static void
+dump_dir_rules(void)
+{
+  printf("=== Directory rules ===\n");
+
+  for (struct dir_rule *r = first_dir_rule; r; r=r->next)
+    {
+      if ((r->flags & DIR_FLAG_DISABLED) && verbose < 3)
+	continue;
+
+      printf("%-7s %-20s %-20s", dir_type_names[r->type], r->inside, r->outside);
+
+      for (unsigned int i=0; i < ARRAY_SIZE(dir_flag_names); i++)
+	if (r->flags & (1U << i))
+	  printf(" %s", dir_flag_names[i]);
+
+      if (verbose >= 3)
+	for (unsigned int i=0; i < ARRAY_SIZE(dir_internal_flag_names); i++)
+	  if (r->flags & (1U << (16 + i)))
+	    printf(" %s", dir_internal_flag_names[i]);
+
+      printf("\n");
+    }
+
+  printf("=== END ===\n");
 }
 
 /*** Directory Rules: Application ***/
@@ -727,6 +755,9 @@ apply_dir_rule(struct dir_rule *r)
 void
 apply_dir_rules(bool with_defaults)
 {
+  if (verbose > 1)
+    dump_dir_rules();
+
   for (struct dir_rule *r = first_dir_rule; r; r=r->next)
     prepare_dir_rule(r, with_defaults);
 
